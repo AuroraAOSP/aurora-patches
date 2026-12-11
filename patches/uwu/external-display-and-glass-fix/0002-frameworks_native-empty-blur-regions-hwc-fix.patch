@@ -1,19 +1,15 @@
-From 1ddfda0b9cbe4966043422e6cba41fbadb62f092 Mon Sep 17 00:00:00 2001
 From: ycrrongos <innovatorycr@gmail.com>
-Date: Sat, 12 Dec 2026 01:03:42 +0800
-Subject: [PATCH] AuroraAOSP: fix external display flicker, SurfaceFlinger
- empty blurRegions, and External Desktop issues
+Subject: [PATCH] SurfaceFlinger: skip client composition for Region Glass layers with empty blurRegions
 
----
- .../surfaceflinger/FrontEnd/LayerSnapshot.cpp   | 16 +++++++++++++---
- .../FrontEnd/LayerSnapshotBuilder.cpp           | 17 ++++++++++++++---
- 2 files changed, 27 insertions(+), 6 deletions(-)
+Aligns LayerSnapshot and LayerSnapshotBuilder with SkiaRenderEngine's
+isRegionGlassPostProcess (SampleTarget::Behind + >=112B uniforms + magic
+170184.0f) so layers with empty blurRegions stay on HWC instead of forcing
+GPU client composition on multi-display setups.
 
 diff --git a/services/surfaceflinger/FrontEnd/LayerSnapshot.cpp b/services/surfaceflinger/FrontEnd/LayerSnapshot.cpp
-index 025f07b..464873a 100644
 --- a/services/surfaceflinger/FrontEnd/LayerSnapshot.cpp
 +++ b/services/surfaceflinger/FrontEnd/LayerSnapshot.cpp
-@@ -610,14 +610,24 @@ void LayerSnapshot::merge(const RequestedLayerState& requested, bool forceUpdate
+@@ -610,14 +610,25 @@ void LayerSnapshot::merge(const RequestedLayerState& requested, bool forceUpdate
          } else {
              postProcessEffect = nullptr;
          }
@@ -22,7 +18,9 @@ index 025f07b..464873a 100644
      }
  
 +    auto isRegionGlassWithEmptyBlur = [&]() -> bool {
-+        if (!blurRegions.empty() || !postProcessUniforms || postProcessUniforms->size() < sizeof(float)) {
++        if (!blurRegions.empty() ||
++            postProcessTarget != layer_state_t::SampleTarget::Behind ||
++            !postProcessUniforms || postProcessUniforms->size() < 112) {
 +            return false;
 +        }
 +        float magic = 0.0f;
@@ -42,7 +40,6 @@ index 025f07b..464873a 100644
  
  char LayerSnapshot::classifyCompositionForDebug(
 diff --git a/services/surfaceflinger/FrontEnd/LayerSnapshotBuilder.cpp b/services/surfaceflinger/FrontEnd/LayerSnapshotBuilder.cpp
-index 1f9aa0d..4f7dd43 100644
 --- a/services/surfaceflinger/FrontEnd/LayerSnapshotBuilder.cpp
 +++ b/services/surfaceflinger/FrontEnd/LayerSnapshotBuilder.cpp
 @@ -890,8 +890,6 @@ void LayerSnapshotBuilder::updateSnapshot(LayerSnapshot& snapshot, const Args& a
@@ -54,13 +51,14 @@ index 1f9aa0d..4f7dd43 100644
      }
  
      if (forceUpdate ||
-@@ -1113,11 +1111,24 @@ void LayerSnapshotBuilder::updateSnapshot(LayerSnapshot& snapshot, const Args& a
+@@ -1113,11 +1111,25 @@ void LayerSnapshotBuilder::updateSnapshot(LayerSnapshot& snapshot, const Args& a
      }
  
      // computed snapshot properties
 +    auto isRegionGlassWithEmptyBlur = [&]() -> bool {
-+        if (!snapshot.blurRegions.empty() || !snapshot.postProcessUniforms ||
-+            snapshot.postProcessUniforms->size() < sizeof(float)) {
++        if (!snapshot.blurRegions.empty() ||
++            snapshot.postProcessTarget != layer_state_t::SampleTarget::Behind ||
++            !snapshot.postProcessUniforms || snapshot.postProcessUniforms->size() < 112) {
 +            return false;
 +        }
 +        float magic = 0.0f;
@@ -80,6 +78,3 @@ index 1f9aa0d..4f7dd43 100644
              hasSmpte2094_50;
  
      snapshot.contentOpaque = snapshot.isContentOpaque();
--- 
-2.56.1
-
