@@ -85,4 +85,11 @@ object AuroraEnvHideConfig {
         }
         Settings.Secure.putString(context.contentResolver, SETTING_KEY, root.toString())
     }
+
+    fun getPackages(context: Context): List<String> = load(context).packages.sorted()
+
+    fun setPackages(context: Context, packages: Collection<String>) {
+        val current = load(context)
+        save(context, current.copy(packages = packages.map { it.trim() }.filter { it.isNotEmpty() }.toSet()))
+    }
 }

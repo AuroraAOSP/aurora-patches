@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """
-AuroraAOSP Environment Hardening & CatShare Removal Patcher.
+AuroraAOSP Environment Hardening, CatShare Removal & EnvHide v2 Patcher.
 
 Covers:
-  1. Remove CatShare from vendor/uwu/config/common.mk (and audit leftovers).
+  1. Remove CatShare from vendor/uwu/config/common.mk and manifest snippets/uwu.xml.
   2. Strip adb_root and SELinux adbroot/adbdroot from user/userdebug builds
-     (VoltageOS ab2d382c pattern: isolate into eng-only adbroot_debug/).
+     (VoltageOS ab2d382c pattern: isolate into eng-only adbroot_debug/ & extra_tools.mk).
   3. Tighten ro.aurora.*, ro.uwu.*, ro.modversion in property_contexts from
      world-readable build_prop to restricted system_internal_prop(aurora_version_prop).
   4. Remove stale org.evolution.updater from vendor/uwu/sepolicy/private/seapp_contexts.
   5. Normalize BUILD_USERNAME=android-build and 12-char hex BUILD_HOSTNAME in
      vendor/uwu/build/envsetup.sh (VoltageOS bea49260 pattern).
-  6. Static audit of aurora_ksu_grant permissive domain and built out/ artifacts.
+  6. Apply frameworks/base Zygote EnvHide v2 wiring patch and system/sepolicy
+     aurora_ksu_grant user-permissive removal patch when present.
+  7. Stage bionic/libc/private/aurora_env_hide.h and bionic/libc/bionic/aurora_env_hide.cpp.
+  8. Static audit of aurora_ksu_grant permissive domain and built out/ artifacts.
 
 Usage:
   python3 scripts/apply-aurora-env-hardening.py check  [--source /data/AuroraAOSP/source]
@@ -24,8 +27,11 @@ from __future__ import annotations
 import argparse
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
+
+PATCHES_ROOT = Path(__file__).resolve().parent.parent / "patches/uwu/env-hide-v2"
 
 AURORA_VERSION_PROP_TE = """\
 # SPDX-License-Identifier: Apache-2.0
@@ -72,15 +78,30 @@ def remove_catshare(source: Path, dry_run: bool) -> list[str]:
     common_mk = source / "vendor/uwu/config/common.mk"
     if not common_mk.is_file():
         notes.append(f"WARN: missing {common_mk}")
-        return notes
-    text = common_mk.read_text(encoding="utf-8")
-    new_text, count = re.subn(r"^[ \t]*CatShare[ \t]*\\?[ \t]*\n", "", text, flags=re.MULTILINE)
-    if count > 0:
-        notes.append(f"CatShare: removed {count} PRODUCT_PACKAGES entry from vendor/uwu/config/common.mk")
-        if not dry_run:
-            common_mk.write_text(new_text, encoding="utf-8")
     else:
-        notes.append("CatShare: already absent from vendor/uwu/config/common.mk")
+        text = common_mk.read_text(encoding="utf-8")
+        new_text, count = re.subn(r"^[ \t]*CatShare[ \t]*\\?[ \t]*\n", "", text, flags=re.MULTILINE)
+        if count > 0:
+            notes.append(f"CatShare: removed {count} PRODUCT_PACKAGES entry from vendor/uwu/config/common.mk")
+            if not dry_run:
+                common_mk.write_text(new_text, encoding="utf-8")
+        else:
+            notes.append("CatShare: already absent from vendor/uwu/config/common.mk")
+
+    for manifest_rel in (".repo/manifests/snippets/uwu.xml", "manifests/snippets/uwu.xml"):
+        mf = source / manifest_rel
+        if not mf.is_file():
+            continue
+        mtxt = mf.read_text(encoding="utf-8")
+        mnew, mcount = re.subn(
+            r'^[ \t]*<project[^>]*packages/apps/CatShare[^>]*/>\n?', "", mtxt, flags=re.MULTILINE
+        )
+        if mcount > 0:
+            notes.append(f"CatShare: removed {mcount} manifest project entry from {manifest_rel}")
+            if not dry_run:
+                mf.write_text(mnew, encoding="utf-8")
+        else:
+            notes.append(f"CatShare: already absent from {manifest_rel}")
     return notes
 
 
@@ -88,6 +109,7 @@ def gate_adb_root_packages(source: Path, dry_run: bool) -> list[str]:
     notes: list[str] = []
     candidates = [
         source / "vendor/uwu/config/common.mk",
+        source / "vendor/uwu/config/extra_tools.mk",
         source / "vendor/uwu/config/common_full.mk",
         source / "vendor/lineage/config/common.mk",
     ]
@@ -100,13 +122,19 @@ def gate_adb_root_packages(source: Path, dry_run: bool) -> list[str]:
         if "ifneq ($(filter eng,$(TARGET_BUILD_VARIANT)),)" in text and "adb_root" in text:
             notes.append(f"adb_root pkg: already eng-gated in {mk.relative_to(source)}")
             continue
-        # Replace standalone `PRODUCT_PACKAGES += adb_root` or inline `adb_root \` entry
+        # Handle `ifneq ($(TARGET_BUILD_VARIANT),user)` wrapping `adb_root`
         updated = re.sub(
-            r"^[ \t]*PRODUCT_PACKAGES[ \t]*\+=[ \t]*adb_root[ \t]*$",
-            "ifneq ($(filter eng,$(TARGET_BUILD_VARIANT)),)\nPRODUCT_PACKAGES += adb_root\nendif",
+            r"ifneq \(\$\(TARGET_BUILD_VARIANT\),user\)\s*\n([ \t]*PRODUCT_PACKAGES[ \t]*\+=[ \t]*adb_root[ \t]*\n)endif",
+            r"ifneq ($(filter eng,$(TARGET_BUILD_VARIANT)),)\n\1endif",
             text,
-            flags=re.MULTILINE,
         )
+        if updated == text:
+            updated = re.sub(
+                r"^[ \t]*PRODUCT_PACKAGES[ \t]*\+=[ \t]*adb_root[ \t]*$",
+                "ifneq ($(filter eng,$(TARGET_BUILD_VARIANT)),)\nPRODUCT_PACKAGES += adb_root\nendif",
+                text,
+                flags=re.MULTILINE,
+            )
         if updated == text:
             updated = re.sub(r"^[ \t]*adb_root[ \t]*\\?[ \t]*\n", "", text, flags=re.MULTILINE)
             if updated != text:
@@ -266,14 +294,107 @@ def normalize_build_hostname(source: Path, dry_run: bool) -> list[str]:
     return notes
 
 
+def apply_git_patch_idempotent(repo_dir: Path, patch_file: Path, label: str, dry_run: bool) -> str:
+    if not repo_dir.is_dir() or not patch_file.is_file():
+        return f"SKIP [{label}]: missing repo or patch"
+    # Check if already applied (reverse check passes)
+    rev = subprocess.run(
+        ["git", "-C", str(repo_dir), "apply", "--check", "-R", str(patch_file)],
+        capture_output=True,
+        text=True,
+    )
+    if rev.returncode == 0:
+        return f"OK [{label}]: already applied"
+    fwd = subprocess.run(
+        ["git", "-C", str(repo_dir), "apply", "--check", str(patch_file)],
+        capture_output=True,
+        text=True,
+    )
+    if fwd.returncode != 0:
+        return f"WARN [{label}]: patch does not apply cleanly ({fwd.stderr.strip().splitlines()[:1]})"
+    if dry_run:
+        return f"READY [{label}]: patch applies cleanly (dry-run)"
+    res = subprocess.run(
+        ["git", "-C", str(repo_dir), "apply", str(patch_file)],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode == 0:
+        return f"APPLIED [{label}]: {patch_file.name}"
+    return f"ERROR [{label}]: {res.stderr.strip()}"
+
+
+def stage_bionic_env_hide(source: Path, dry_run: bool) -> list[str]:
+    notes: list[str] = []
+    bionic_dir = source / "bionic/libc/bionic"
+    if not bionic_dir.is_dir():
+        return notes
+    private_dir = source / "bionic/libc/private"
+    targets = [
+        ("aurora_env_hide.h", private_dir / "aurora_env_hide.h"),
+        ("aurora_env_hide.cpp", bionic_dir / "aurora_env_hide.cpp"),
+    ]
+    for fname, dst in targets:
+        src = PATCHES_ROOT / fname
+        if not dry_run:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+        if not src.is_file():
+            continue
+        if dst.is_file() and dst.read_bytes() == src.read_bytes():
+            notes.append(f"bionic: {fname} already up to date")
+        else:
+            notes.append(f"bionic: stage {dst.relative_to(source)}")
+            if not dry_run:
+                shutil.copy2(src, dst)
+    bp = source / "bionic/libc/Android.bp"
+    if bp.is_file():
+        bp_txt = bp.read_text(encoding="utf-8")
+        if "bionic/aurora_env_hide.cpp" in bp_txt:
+            notes.append("bionic/libc/Android.bp: aurora_env_hide.cpp already wired")
+        elif '"bionic/abort.cpp",' in bp_txt:
+            notes.append("bionic/libc/Android.bp: wire bionic/aurora_env_hide.cpp")
+            if not dry_run:
+                bp.write_text(
+                    bp_txt.replace(
+                        '"bionic/abort.cpp",',
+                        '"bionic/abort.cpp",\n        "bionic/aurora_env_hide.cpp",',
+                        1,
+                    ),
+                    encoding="utf-8",
+                )
+    return notes
+
+
+def apply_repo_patches(source: Path, dry_run: bool) -> list[str]:
+    notes: list[str] = []
+    notes.append(
+        apply_git_patch_idempotent(
+            source / "frameworks/base",
+            PATCHES_ROOT / "0001-frameworks-base-zygote-env-hide-wiring.patch",
+            "frameworks/base env-hide v2",
+            dry_run,
+        )
+    )
+    notes.append(
+        apply_git_patch_idempotent(
+            source / "system/sepolicy",
+            PATCHES_ROOT / "0002-system-sepolicy-drop-user-permissive-ksu.patch",
+            "system/sepolicy drop aurora_ksu_grant",
+            dry_run,
+        )
+    )
+    notes.extend(stage_bionic_env_hide(source, dry_run))
+    return notes
+
+
 def audit_ksu_permissive(source: Path) -> list[str]:
     notes: list[str] = []
     bp = source / "system/sepolicy/Android.bp"
     if bp.is_file() and "aurora_ksu_grant" in bp.read_text(encoding="utf-8"):
         notes.append(
             "AUDIT: system/sepolicy/Android.bp still lists permissive_domains_on_user_builds: "
-            "[\"aurora_ksu_grant\"]. Capture minimal AVC allow rules on user build and remove "
-            "permissive + 'ksu' token from domain name once verified."
+            "[\"aurora_ksu_grant\"]. Apply 0002-system-sepolicy-drop-user-permissive-ksu.patch "
+            "after capturing minimal AVC allow rules."
         )
     return notes
 
@@ -312,7 +433,7 @@ def verify_out(source: Path, device: str) -> int:
         se_dir = p / "etc/selinux"
         if se_dir.is_dir():
             for f in se_dir.iterdir():
-                if f.is_file() and f.suffix in ("", ".cil") or "contexts" in f.name:
+                if f.is_file() and (f.suffix in ("", ".cil") or "contexts" in f.name):
                     try:
                         txt = f.read_text(encoding="utf-8", errors="ignore")
                     except OSError:
@@ -378,6 +499,7 @@ def main() -> int:
         isolate_adbroot_sepolicy,
         tighten_property_and_seapp_contexts,
         normalize_build_hostname,
+        apply_repo_patches,
     ):
         for note in fn(args.source, dry_run=dry_run):
             log(note)

@@ -20,7 +20,7 @@
 #include <linux/magic.h>
 #include <linux/memfd.h>
 #include <linux/stat.h>
-#include <stdatomic.h>
+#include <atomic>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,6 +35,9 @@
 #endif
 #ifndef EROFS_SUPER_MAGIC_V1
 #define EROFS_SUPER_MAGIC_V1 0xe0f5e1e2
+#endif
+#ifndef __predict_false
+#define __predict_false(exp) __builtin_expect((exp), 0)
 #endif
 
 #define HIDE_MEMFD_TAG "mf"
@@ -52,19 +55,19 @@ struct PrefixEntry {
 #define PE(s) { s, sizeof(s) - 1 }
 
 // Process-private bitmask; never cached in zygote preload. Default 0 = 100% passthrough.
-static _Atomic(uint32_t) g_env_hide_mask = AURORA_HIDE_NONE;
-static _Atomic(uint64_t) g_substituted_fd_bits[HIDE_TRACKED_FD_WORD_COUNT];
+static std::atomic<uint32_t> g_env_hide_mask{AURORA_HIDE_NONE};
+static std::atomic<uint64_t> g_substituted_fd_bits[HIDE_TRACKED_FD_WORD_COUNT];
 
 void aurora_env_hide_set_mask(uint32_t mask) {
-    atomic_store_explicit(&g_env_hide_mask, mask, memory_order_release);
+    g_env_hide_mask.store(mask, std::memory_order_release);
 }
 
 uint32_t aurora_env_hide_get_mask(void) {
-    return atomic_load_explicit(&g_env_hide_mask, memory_order_acquire);
+    return g_env_hide_mask.load(std::memory_order_acquire);
 }
 
 static inline bool has_flag(uint32_t flag) {
-    uint32_t m = atomic_load_explicit(&g_env_hide_mask, memory_order_acquire);
+    uint32_t m = g_env_hide_mask.load(std::memory_order_acquire);
     return __predict_false((m & flag) != 0);
 }
 
@@ -173,24 +176,24 @@ static inline bool is_trackable_fd(int fd) { return fd >= 0 && fd < HIDE_TRACKED
 static bool is_tracked_fd(int fd) {
     if (!is_trackable_fd(fd)) return false;
     uint64_t bit = 1ULL << (fd % HIDE_TRACKED_FD_WORD_BITS);
-    uint64_t word = atomic_load_explicit(&g_substituted_fd_bits[fd / HIDE_TRACKED_FD_WORD_BITS],
-                                         memory_order_acquire);
+    uint64_t word = g_substituted_fd_bits[fd / HIDE_TRACKED_FD_WORD_BITS].load(
+        std::memory_order_acquire);
     return (word & bit) != 0;
 }
 
 static void register_fd(int fd) {
     if (!is_trackable_fd(fd)) return;
     uint64_t bit = 1ULL << (fd % HIDE_TRACKED_FD_WORD_BITS);
-    atomic_fetch_or_explicit(&g_substituted_fd_bits[fd / HIDE_TRACKED_FD_WORD_BITS], bit,
-                             memory_order_release);
+    g_substituted_fd_bits[fd / HIDE_TRACKED_FD_WORD_BITS].fetch_or(
+        bit, std::memory_order_release);
 }
 
 void aurora_env_hide_unregister_fd(int fd) {
     if (!is_trackable_fd(fd)) return;
     uint64_t bit = 1ULL << (fd % HIDE_TRACKED_FD_WORD_BITS);
-    _Atomic(uint64_t)* word = &g_substituted_fd_bits[fd / HIDE_TRACKED_FD_WORD_BITS];
-    if ((atomic_load_explicit(word, memory_order_acquire) & bit) == 0) return;
-    atomic_fetch_and_explicit(word, ~bit, memory_order_release);
+    auto& word = g_substituted_fd_bits[fd / HIDE_TRACKED_FD_WORD_BITS];
+    if ((word.load(std::memory_order_acquire) & bit) == 0) return;
+    word.fetch_and(~bit, std::memory_order_release);
 }
 
 void aurora_env_hide_transfer_fd(int old_fd, int new_fd) {

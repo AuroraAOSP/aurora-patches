@@ -9,8 +9,10 @@ import android.app.ActivityManager
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
@@ -65,19 +67,47 @@ private fun AuroraSpoofHubScreen(
 ) {
     val context = LocalContext.current
     var cfg by remember(refreshToken) { mutableStateOf(AuroraEnvHideConfig.load(context)) }
+    var spoofCfg by remember(refreshToken) { mutableStateOf(AuroraAppSpoofConfig.load(context)) }
+    var selectedPresetIdx by remember { mutableIntStateOf(0) }
     val hideDevCount = remember(refreshToken) { HideDeveloperStatusSecureSettings.getPackages(context).size }
     val hideAppCount = remember(refreshToken) { HideAppListSecureSettings.getPackages(context).size }
 
-    fun updateCfg(next: AuroraEnvHideConfig) {
+    fun updateCfg(next: AuroraEnvHideConfig.Config) {
         cfg = next
         AuroraEnvHideConfig.save(context, next)
+    }
+
+    fun updateSpoofCfg(next: AuroraAppSpoofConfig.Config) {
+        spoofCfg = next
+        AuroraAppSpoofConfig.save(context, next)
+    }
+
+    fun forceStopPackages(packages: Collection<String>) {
+        val am = context.getSystemService(ActivityManager::class.java) ?: return
+        packages.forEach { pkg ->
+            runCatching {
+                am.javaClass.getMethod("forceStopPackage", String::class.java).invoke(am, pkg)
+            }
+        }
+    }
+
+    val perAppSpoofPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val pkg = result.data?.getStringExtra(AppSelectionActivity.EXTRA_RESULT_PACKAGE)
+        if (!pkg.isNullOrBlank()) {
+            val preset = AuroraAppSpoofConfig.PRESETS[selectedPresetIdx]
+            AuroraAppSpoofConfig.setPackagePreset(context, pkg, preset)
+            spoofCfg = AuroraAppSpoofConfig.load(context)
+            forceStopPackages(listOf(pkg))
+        }
     }
 
     SettingsScaffold(
         title = "环境隐藏与伪装",
         onNavigateUp = onNavigateUp,
     ) {
-        // Section 1: Native Bionic Environment Hide (Whitelist / Blacklist + Per-Feature Switches)
+        // Section 1: Native Bionic Environment Hide (Whitelist / Blacklist + Proxy-style App List)
         SettingsSection(title = "原生环境隐藏（Bionic）") {
             item {
                 SwitchPreferenceRow(
@@ -124,13 +154,15 @@ private fun AuroraSpoofHubScreen(
                 }
                 PreferenceRow(
                     title = listLabel,
-                    summary = "已选择 ${cfg.packages.size} 个应用 · 变更后请强行停止目标应用生效",
+                    summary = "已选择 ${cfg.packages.size} 个应用 · 勾选变更时将自动强行停止目标应用",
                     onClick = {
                         context.startActivity(
-                            Intent(context, AppSelectionActivity::class.java).putExtra(
-                                AppSelectionActivity.EXTRA_SELECTION_MODE,
-                                "aurora_env_hide_packages",
-                            )
+                            Intent(context, AppSelectionActivity::class.java)
+                                .putExtra(
+                                    AppSelectionActivity.EXTRA_SELECTION_MODE,
+                                    AppSelectionActivity.SELECTION_MODE_AURORA_ENV_HIDE,
+                                )
+                                .putExtra(AppSelectionActivity.EXTRA_TITLE, listLabel),
                         )
                     },
                 )
@@ -139,14 +171,7 @@ private fun AuroraSpoofHubScreen(
                 PreferenceRow(
                     title = "立即重启已选应用",
                     summary = "强行停止名单中的应用，使新的 Zygote 位掩码立刻生效",
-                    onClick = {
-                        val am = context.getSystemService(ActivityManager::class.java) ?: return@PreferenceRow
-                        cfg.packages.forEach { pkg ->
-                            runCatching {
-                                am.javaClass.getMethod("forceStopPackage", String::class.java).invoke(am, pkg)
-                            }
-                        }
-                    },
+                    onClick = { forceStopPackages(cfg.packages) },
                 )
             }
         }
@@ -212,8 +237,95 @@ private fun AuroraSpoofHubScreen(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Section 3: Merged Integrity & Spoofing (Keybox / PIF)
-        SettingsSection(title = "完整性与设备伪装（Keybox / PIF）") {
+        // Section 3: VoltageOS Spoofing (Google Photos / Netflix / Per-App Device Spoof)
+        SettingsSection(title = "应用机型伪装（VoltageOS）") {
+            item {
+                SwitchPreferenceRow(
+                    title = "Google Photos 无限原画质备份",
+                    summary = "仅对 Google Photos 伪装为 Pixel XL，不影响本机真实机型标识",
+                    checked = spoofCfg.photosSpoof,
+                    onCheckedChange = {
+                        updateSpoofCfg(spoofCfg.copy(photosSpoof = it))
+                        forceStopPackages(listOf("com.google.android.apps.photos"))
+                    },
+                )
+            }
+            item {
+                SwitchPreferenceRow(
+                    title = "Netflix 机型伪装",
+                    summary = "为 Netflix 应用提供已认证的机型型号",
+                    checked = spoofCfg.netflixSpoof,
+                    onCheckedChange = {
+                        updateSpoofCfg(spoofCfg.copy(netflixSpoof = it))
+                        forceStopPackages(listOf("com.netflix.mediaclient"))
+                    },
+                )
+            }
+            item {
+                SwitchPreferenceRow(
+                    title = "启用逐应用机型伪装",
+                    summary = if (spoofCfg.enabled) {
+                        "已配置 ${spoofCfg.games.size} 个应用（解锁高帧率或特定机型特性）"
+                    } else {
+                        "已关闭"
+                    },
+                    checked = spoofCfg.enabled,
+                    onCheckedChange = {
+                        updateSpoofCfg(spoofCfg.copy(enabled = it))
+                        forceStopPackages(spoofCfg.games.keys)
+                    },
+                )
+            }
+            item {
+                val activePreset = AuroraAppSpoofConfig.PRESETS[selectedPresetIdx]
+                PreferenceRow(
+                    title = "当前伪装预设",
+                    summary = "${activePreset.displayName} (${activePreset.props["MODEL"]}) · 点击切换预设",
+                    onClick = {
+                        selectedPresetIdx = (selectedPresetIdx + 1) % AuroraAppSpoofConfig.PRESETS.size
+                    },
+                )
+            }
+            item {
+                val activePreset = AuroraAppSpoofConfig.PRESETS[selectedPresetIdx]
+                PreferenceRow(
+                    title = "添加应用到当前预设",
+                    summary = "选择应用并伪装为 ${activePreset.displayName}（当前共 ${spoofCfg.games.size} 个）",
+                    onClick = {
+                        perAppSpoofPicker.launch(
+                            Intent(context, AppSelectionActivity::class.java)
+                                .putExtra(
+                                    AppSelectionActivity.EXTRA_SELECTION_MODE,
+                                    AppSelectionActivity.SELECTION_MODE_SINGLE_APP,
+                                )
+                                .putExtra(
+                                    AppSelectionActivity.EXTRA_TITLE,
+                                    "选择伪装为 ${activePreset.displayName} 的应用",
+                                ),
+                        )
+                    },
+                )
+            }
+            if (spoofCfg.games.isNotEmpty()) {
+                item {
+                    PreferenceRow(
+                        title = "清空所有逐应用机型伪装",
+                        summary = "移除全部 ${spoofCfg.games.size} 条规则并重启相关应用",
+                        onClick = {
+                            val affected = spoofCfg.games.keys.toList()
+                            AuroraAppSpoofConfig.clearAllPackages(context)
+                            spoofCfg = AuroraAppSpoofConfig.load(context)
+                            forceStopPackages(affected)
+                        },
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Section 4: Merged Integrity & System Visibility (Keybox / PIF / HideAppList / HideDev)
+        SettingsSection(title = "完整性与系统状态隐藏") {
             item {
                 PreferenceRow(
                     title = "Keybox 与 Play Integrity（PIF）配置",
@@ -223,12 +335,6 @@ private fun AuroraSpoofHubScreen(
                     },
                 )
             }
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        // Section 4: App & Developer Visibility
-        SettingsSection(title = "应用与调试状态隐藏") {
             item {
                 PreferenceRow(
                     title = "隐藏开发者模式与 ADB 状态",
