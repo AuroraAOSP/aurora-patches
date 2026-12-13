@@ -1,37 +1,32 @@
+From db3f338a580a8a51e8a3bb264a89eb47478957d9 Mon Sep 17 00:00:00 2001
 From: ycrrongos <innovatorycr@gmail.com>
-Subject: [PATCH] Launcher3: fix DexDock blur lifecycle, cache isDexDesktop settings, and clean up overlay
+Date: Sat, 12 Dec 2026 01:03:46 +0800
+Subject: [PATCH] AuroraAOSP: fix external display flicker, SurfaceFlinger
+ empty blurRegions, and External Desktop issues
 
-- DexDock: remove unreachable early return, update blur/corner radius on DPI
-  changes, and hide stale BackgroundBlurDrawable when ViewRootImpl changes.
-- TaskbarActivityContext: cache Settings.Secure checks in isDexDesktop() for 1s.
-- TaskbarAllAppsController: always call cleanUpOverlay() in onDestroy().
+---
+ .../com/android/launcher3/taskbar/DexDock.kt  | 21 +++++++++++++-
+ .../taskbar/TaskbarActivityContext.java       | 28 +++++++++++++------
+ .../allapps/TaskbarAllAppsController.java     |  3 +-
+ 3 files changed, 40 insertions(+), 12 deletions(-)
 
 diff --git a/quickstep/src/com/android/launcher3/taskbar/DexDock.kt b/quickstep/src/com/android/launcher3/taskbar/DexDock.kt
+index 0d94774..95420bd 100644
 --- a/quickstep/src/com/android/launcher3/taskbar/DexDock.kt
 +++ b/quickstep/src/com/android/launcher3/taskbar/DexDock.kt
-@@ -11,6 +11,7 @@ import android.graphics.Paint
- import android.graphics.Rect
- import android.graphics.RectF
- import android.view.View
-+import android.view.ViewRootImpl
- import android.view.WindowManager
- import com.android.internal.graphics.drawable.BackgroundBlurDrawable
- import kotlin.math.roundToInt
-@@ -25,6 +26,9 @@ internal class DexDock {
+@@ -25,6 +25,9 @@ internal class DexDock {
      private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
      private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
      private var blur: BackgroundBlurDrawable? = null
-+    private var blurViewRoot: ViewRootImpl? = null
++    private var blurViewRoot: android.view.ViewRootImpl? = null
 +    private var lastBlurRadius = -1
 +    private var lastCornerRadius = -1f
  
      /**
       * Draws the dock around the taskbar icons against the bottom of its window.
-@@ -81,13 +85,29 @@ internal class DexDock {
-             hide()
-             return null
+@@ -83,11 +86,27 @@ internal class DexDock {
          }
--        blur?.let { return it }
+         blur?.let { return it }
          val viewRoot = host.viewRootImpl ?: return null
 +        val blurRadius = (BLUR_DP * density).roundToInt()
 +        val existing = blur
@@ -46,7 +41,6 @@ diff --git a/quickstep/src/com/android/launcher3/taskbar/DexDock.kt b/quickstep/
 +            }
 +            return existing
 +        }
-+        existing?.setVisible(false, false)
          return viewRoot.createBackgroundBlurDrawable().apply {
 -            setBlurRadius((BLUR_DP * density).roundToInt())
 +            setBlurRadius(blurRadius)
@@ -60,9 +54,10 @@ diff --git a/quickstep/src/com/android/launcher3/taskbar/DexDock.kt b/quickstep/
      }
  
 diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java b/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
+index 4e00025..77a9823 100644
 --- a/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
 +++ b/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.java
-@@ -518,18 +518,28 @@ public boolean isInDesktopMode() {
+@@ -518,18 +518,28 @@ public class TaskbarActivityContext extends BaseTaskbarContext {
                  && mControllers.taskbarDesktopModeController.isInDesktopMode(getDisplayId());
      }
  
@@ -101,9 +96,10 @@ diff --git a/quickstep/src/com/android/launcher3/taskbar/TaskbarActivityContext.
  
      @Override
 diff --git a/quickstep/src/com/android/launcher3/taskbar/allapps/TaskbarAllAppsController.java b/quickstep/src/com/android/launcher3/taskbar/allapps/TaskbarAllAppsController.java
+index 8e57929..d4ff918 100644
 --- a/quickstep/src/com/android/launcher3/taskbar/allapps/TaskbarAllAppsController.java
 +++ b/quickstep/src/com/android/launcher3/taskbar/allapps/TaskbarAllAppsController.java
-@@ -105,9 +105,8 @@ public void init(
+@@ -105,9 +105,8 @@ public final class TaskbarAllAppsController {
      public void onDestroy() {
          if (mDexLaunchpad != null) {
              mDexLaunchpad.close(false);
@@ -114,3 +110,6 @@ diff --git a/quickstep/src/com/android/launcher3/taskbar/allapps/TaskbarAllAppsC
      }
  
      /** Updates the current {@link AppInfo} instances. */
+-- 
+2.56.1
+

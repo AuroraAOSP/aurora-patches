@@ -18,6 +18,7 @@
 | [20261211-zerotier-account-server.md](20261211-zerotier-account-server.md) | 源码接入 / 主机与浏览器端到端通过 / VPS 443 直连部署 / AuroraProxy 真机注册与恢复通过 | AuroraProxy “账户”页 | 单端口 ZeroTier 信息托管：IMEI+序列号识别、账号最多 10 台、RSA 信封、代理应用自动入网 |
 | [20261210-aurora-autobackup.md](20261210-aurora-autobackup.md) | 源码接入 / 主机测试通过 / Android 快速编译与签名 APK 通过 / Soong 待重试 / 真机未验收 | `AuroraBackup` 产品包 | 独立 ZeroTier 目录定时备份：手机 App + Go 主机接收端，增量/续传/快照恢复 |
 | [20261209-clock-glass-and-animation-fix.md](20261209-clock-glass-and-animation-fix.md) | 源码修复 / 编译 / 真机未验收 | Prism 时钟玻璃相关 | 时钟液态玻璃 + 时钟动画缺陷修复 + 熄屏反向飞行；补丁组 `patches/uwu/clock-glass-fix`（已归档到 `backups/mcode-20261210/`） |
+| [20261213-aurorazt-recovery-official-ota-homepage.md](20261213-aurorazt-recovery-official-ota-homepage.md) | 服务端已部署 / 客户端编译 / 真机未验收 | AuroraZT 后台开关；Updater URL | AuroraZT 清数据自动重绑、JobScheduler 2 分钟/3 小时恢复、官方维护、在线 OTA、官网 |
 | [20261210-key-mapping-plan.md](20261210-key-mapping-plan.md) | 源码接入 / 编译中 / 真机未验收 | 无编译开关；`Settings.Secure.aurora_keymap` | 系统级按键映射（短/长/双击、息屏、无无障碍）+ 实体键边缘反馈 + 软件三态警报滑块 + JSON 导出导入 |
 | [20261208-env-hide-landscape.md](20261208-env-hide-landscape.md) | 调研完成 / 未接入 | — | 类原生环境隐藏开源项目选型（六层模型、2026-12-08 星数与活跃度、中国应用检测面、已失效项目） |
 | [20261208-env-hide-plan.md](20261208-env-hide-plan.md) | 实施中（release 构建 / 真机待验收） | 无编译开关；`Settings.Secure.hide_applist` | 春秋检测项的 ROM 侧修复、KSU 属性收敛、HideAppList 移植；HAL 包名与 keybox/TEE 项明确留待/阻塞 |
