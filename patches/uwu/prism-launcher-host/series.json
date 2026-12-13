@@ -3,7 +3,7 @@
   "projects": [
     {
       "path": "packages/apps/Launcher3",
-      "patch": "launcher3-prism-host-guest-v1.patch",
+      "patch": "launcher3-prism-host-guest-v2.patch",
       "baseline": false
     }
   ]
